@@ -39,7 +39,7 @@ function userMatchesIdentifier(
 		// Case-insensitive email comparison
 		return userEmail?.toLowerCase() === identifier.email.toLowerCase();
 	}
-	// A slackId entry only ever matches a Slack user (see checkSlackAccess)
+	// Platform-specific chat IDs (slackId, larkOpenId) only match on their own platforms
 	return false;
 }
 
@@ -52,6 +52,15 @@ function isSlackIdentifier(
 	identifier: UserIdentifier,
 ): identifier is { slackId: string } {
 	return typeof identifier === "object" && "slackId" in identifier;
+}
+
+/**
+ * Checks if an identifier is a Lark / Feishu user open_id entry.
+ */
+function isLarkIdentifier(
+	identifier: UserIdentifier,
+): identifier is { larkOpenId: string } {
+	return typeof identifier === "object" && "larkOpenId" in identifier;
 }
 
 /**
@@ -69,6 +78,22 @@ function slackUserMatchesAny(
 		identifiers.some(
 			(identifier) =>
 				isSlackIdentifier(identifier) && identifier.slackId === slackUserId,
+		)
+	);
+}
+
+/**
+ * Checks if a Lark / Feishu user matches any larkOpenId entry in a list.
+ */
+function larkUserMatchesAny(
+	larkOpenId: string | undefined,
+	identifiers: UserIdentifier[],
+): boolean {
+	return (
+		larkOpenId !== undefined &&
+		identifiers.some(
+			(identifier) =>
+				isLarkIdentifier(identifier) && identifier.larkOpenId === larkOpenId,
 		)
 	);
 }
@@ -251,6 +276,43 @@ export class UserAccessControl {
 		}
 
 		if (!slackUserMatchesAny(slackUserId, allowedUsers)) {
+			return { allowed: false, reason: "User is not in allowlist" };
+		}
+
+		return { allowed: true };
+	}
+
+	/**
+	 * Check if a Lark / Feishu user is allowed to prompt the agent.
+	 *
+	 * Mirrors `checkSlackAccess`: only the global config applies, and only
+	 * `{ larkOpenId }` entries match a Lark user. An allowlist without any
+	 * `{ larkOpenId }` entries does not restrict Lark; an empty allowlist
+	 * still denies everyone.
+	 */
+	checkLarkAccess(larkOpenId: string | undefined): AccessCheckResult {
+		const blockedUsers = this.globalConfig?.blockedUsers ?? [];
+		if (larkUserMatchesAny(larkOpenId, blockedUsers)) {
+			return { allowed: false, reason: "User is in blocklist" };
+		}
+
+		const allowedUsers = this.globalConfig?.allowedUsers;
+		if (allowedUsers === undefined) {
+			return { allowed: true };
+		}
+
+		if (allowedUsers.length === 0) {
+			return {
+				allowed: false,
+				reason: "No users are allowed (empty allowlist)",
+			};
+		}
+
+		if (!allowedUsers.some(isLarkIdentifier)) {
+			return { allowed: true };
+		}
+
+		if (!larkUserMatchesAny(larkOpenId, allowedUsers)) {
 			return { allowed: false, reason: "User is not in allowlist" };
 		}
 

@@ -136,6 +136,14 @@ import {
 	stripMention as stripGitLabMention,
 } from "cyrus-gitlab-event-transport";
 import {
+	type LarkConnectionMode,
+	type LarkCredentials,
+	LarkEventTransport,
+	LarkMessageService,
+	type LarkWebhookEvent,
+	resolveLarkBaseUrl,
+} from "cyrus-lark-event-transport";
+import {
 	LinearEventTransport,
 	LinearIssueTrackerService,
 	type LinearOAuthConfig,
@@ -180,6 +188,7 @@ import { GitHubCiRouter } from "./GitHubCiRouter.js";
 import { GitHubFollowThroughRouter } from "./GitHubFollowThroughRouter.js";
 import { GitService } from "./GitService.js";
 import { GlobalSessionRegistry } from "./GlobalSessionRegistry.js";
+import { LarkChatAdapter } from "./LarkChatAdapter.js";
 import {
 	checkoutAdvice,
 	lookupAdvice,
@@ -224,7 +233,12 @@ import {
 } from "./SkillsPluginResolver.js";
 import { SlackChatAdapter } from "./SlackChatAdapter.js";
 import { resolveSandboxWritablePaths } from "./sandboxWritablePaths.js";
+import { CompositeActivitySink } from "./sinks/CompositeActivitySink.js";
 import type { IActivitySink } from "./sinks/IActivitySink.js";
+import {
+	LarkIssueProgressSink,
+	parseLarkOriginTag,
+} from "./sinks/LarkIssueProgressSink.js";
 import { LinearActivitySink } from "./sinks/LinearActivitySink.js";
 import { ToolPermissionResolver } from "./ToolPermissionResolver.js";
 import type { AgentSessionData, EdgeWorkerEvents } from "./types.js";
@@ -267,9 +281,14 @@ export class EdgeWorker extends EventEmitter {
 	private gitLabEventTransport: GitLabEventTransport | null = null; // GitLab event transport for forwarded GitLab webhooks
 	private slackEventTransport: SlackEventTransport | null = null;
 	private zulipEventTransport: ZulipEventTransport | null = null;
+	private larkEventTransport: LarkEventTransport | null = null;
+	private larkCredentials: LarkCredentials | null = null;
+	private larkMessageService: LarkMessageService | null = null;
 	private planeIssueTracker: PlaneIssueTrackerService | null = null; // Plane agent runs (PLANE_* env vars)
 	private planeEventTransport: PlaneEventTransport | null = null;
 	private zulipChatSessionHandler: ChatSessionHandler<ZulipWebhookEvent> | null =
+		null;
+	private larkChatSessionHandler: ChatSessionHandler<LarkWebhookEvent> | null =
 		null;
 	private chatSessionHandler: ChatSessionHandler<SlackWebhookEvent> | null =
 		null;
@@ -378,6 +397,7 @@ export class EdgeWorker extends EventEmitter {
 			...config,
 			slackMcpConfigs: resolveList(config.slackMcpConfigs),
 			zulipMcpConfigs: resolveList(config.zulipMcpConfigs),
+			larkMcpConfigs: resolveList(config.larkMcpConfigs),
 			linearMcpConfigs: resolveList(config.linearMcpConfigs),
 			githubMcpConfigs: resolveList(config.githubMcpConfigs),
 		};
@@ -932,6 +952,7 @@ export class EdgeWorker extends EventEmitter {
 		this.registerGitLabEventTransport();
 		this.registerSlackEventTransport();
 		this.registerZulipEventTransport();
+		await this.registerLarkEventTransport();
 		this.registerPlaneEventTransport();
 
 		// 3. Create and register ConfigUpdater (both platforms)
@@ -1344,17 +1365,20 @@ export class EdgeWorker extends EventEmitter {
 	/**
 	 * Every chat platform handler that is actually registered.
 	 *
-	 * Slack is always registered; Zulip only when it is configured. Aggregate
+	 * Slack is always registered; Zulip and Lark only when configured. Aggregate
 	 * queries (busy check, runner enumeration, session enumeration) go through
 	 * here so adding a chat platform does not mean hunting down every call site.
 	 */
 	private get activeChatSessionHandlers(): Array<
 		| ChatSessionHandler<SlackWebhookEvent>
 		| ChatSessionHandler<ZulipWebhookEvent>
+		| ChatSessionHandler<LarkWebhookEvent>
 	> {
-		return [this.chatSessionHandler, this.zulipChatSessionHandler].filter(
-			(handler) => handler !== null,
-		);
+		return [
+			this.chatSessionHandler,
+			this.zulipChatSessionHandler,
+			this.larkChatSessionHandler,
+		].filter((handler) => handler !== null);
 	}
 
 	/**
@@ -1525,6 +1549,154 @@ export class EdgeWorker extends EventEmitter {
 		this.zulipEventTransport.register();
 
 		this.logger.info("Zulip event transport registered");
+	}
+
+	/**
+	 * Register the Lark / Feishu event transport when `LARK_APP_ID` and
+	 * `LARK_APP_SECRET` are configured.
+	 *
+	 * Supports both:
+	 * - `websocket` (default): outbound persistent connection via the official
+	 *   Lark SDK `WSClient` — requires no public URL or inbound firewall port.
+	 * - `webhook`: HTTP callback endpoint at `POST /lark-webhook` (requires
+	 *   `LARK_ENCRYPT_KEY` or `LARK_VERIFICATION_TOKEN` for authentication).
+	 */
+	private async registerLarkEventTransport(): Promise<void> {
+		const appId = process.env.LARK_APP_ID?.trim();
+		const appSecret = process.env.LARK_APP_SECRET?.trim();
+
+		if (!appId || !appSecret) {
+			return;
+		}
+
+		let baseUrl: string;
+		try {
+			baseUrl = resolveLarkBaseUrl(process.env.LARK_DOMAIN);
+		} catch (error) {
+			this.logger.error(
+				"Invalid Lark configuration; skipping Lark event transport",
+				error instanceof Error ? error : new Error(String(error)),
+			);
+			return;
+		}
+
+		const rawMode = process.env.LARK_CONNECTION_MODE?.trim().toLowerCase();
+		let mode: LarkConnectionMode = "websocket";
+		if (rawMode === "webhook") {
+			mode = "webhook";
+		} else if (rawMode && rawMode !== "websocket") {
+			this.logger.warn(
+				`Unknown LARK_CONNECTION_MODE "${rawMode}"; defaulting to "websocket"`,
+			);
+		}
+
+		const verificationToken = process.env.LARK_VERIFICATION_TOKEN?.trim();
+		const encryptKey = process.env.LARK_ENCRYPT_KEY?.trim();
+
+		if (mode === "webhook" && !verificationToken && !encryptKey) {
+			this.logger.warn(
+				"LARK_CONNECTION_MODE=webhook requires LARK_ENCRYPT_KEY or LARK_VERIFICATION_TOKEN; skipping Lark event transport",
+			);
+			return;
+		}
+
+		const streamingCardEnabled =
+			process.env.LARK_STREAMING_CARD?.trim().toLowerCase() !== "false";
+
+		const chatRepositoryProvider = new LiveChatRepositoryProvider(
+			this.repositories,
+			() => this.config.linearWorkspaces || {},
+		);
+
+		const messageService = new LarkMessageService();
+		const credentials: LarkCredentials = { appId, appSecret, baseUrl };
+		this.larkCredentials = credentials;
+		this.larkMessageService = messageService;
+
+		// Re-wrap activity sinks for any persisted Linear sessions restored earlier
+		// in start() whose issue description carries a `cyrus:lark-origin` marker.
+		for (const session of this.agentSessionManager.getAllSessions()) {
+			const repoId = this.sessionRepositories.get(session.id);
+			if (!repoId || !session.issue?.description) continue;
+			if (!parseLarkOriginTag(session.issue.description)) continue;
+			const baseSink = this.getActivitySinkForRepo(repoId);
+			if (baseSink) {
+				const repo = this.repositories.get(repoId);
+				this.agentSessionManager.setActivitySink(
+					session.id,
+					this.wrapWithLarkProgressSink(baseSink, session.issue, repo?.name),
+				);
+			}
+		}
+
+		const isLarkThreadFollowingEnabled = () =>
+			this.config.larkThreadFollowing === true;
+
+		const larkAdapter = new LarkChatAdapter(
+			chatRepositoryProvider,
+			this.logger,
+			{
+				repositoryRoutingContext:
+					this.promptBuilder.generateRoutingContextForAllWorkspaces(),
+				messageService,
+				streamingCardEnabled,
+				userAccessControl: this.userAccessControl,
+				isChatBlocked: (chatId) =>
+					this.config.larkBlockedChatIds?.includes(chatId) === true,
+				isChatAllowed: (chatId) =>
+					this.config.larkAllowedChatIds === undefined ||
+					this.config.larkAllowedChatIds.includes(chatId),
+			},
+		);
+
+		this.larkChatSessionHandler = new ChatSessionHandler(
+			larkAdapter,
+			this.buildChatSessionHandlerDeps(
+				chatRepositoryProvider,
+				() => this.config.larkMcpConfigs,
+			),
+			this.logger,
+		);
+
+		this.larkEventTransport = new LarkEventTransport(
+			{
+				mode,
+				credentials,
+				...(mode === "webhook"
+					? {
+							fastifyServer: this.sharedApplicationServer.getFastifyInstance(),
+							verificationToken,
+							encryptKey,
+						}
+					: {}),
+				messageService,
+				isThreadFollowingEnabled: isLarkThreadFollowingEnabled,
+			},
+			this.logger,
+		);
+
+		this.larkEventTransport.on("event", (event: LarkWebhookEvent) => {
+			this.larkChatSessionHandler!.handleEvent(event).catch((error) => {
+				this.logger.error(
+					"Failed to handle Lark event",
+					error instanceof Error ? error : new Error(String(error)),
+				);
+			});
+		});
+		this.larkEventTransport.on("error", (error: Error) => {
+			this.handleError(error);
+		});
+
+		try {
+			await this.larkEventTransport.start();
+			this.logger.info(
+				`Lark event transport registered (${mode} mode, ${baseUrl}${streamingCardEnabled ? ", streaming cards enabled" : ""})`,
+			);
+		} catch (error) {
+			const err = error instanceof Error ? error : new Error(String(error));
+			this.logger.error("Failed to start Lark event transport", err);
+			this.handleError(err);
+		}
 	}
 
 	/**
@@ -3158,6 +3330,12 @@ ${taskSection}`;
 			}
 		}
 
+		// Stop active Lark WebSocket long connection (no-op in webhook mode)
+		if (this.larkEventTransport) {
+			await this.larkEventTransport.stop();
+			this.larkEventTransport = null;
+		}
+
 		// Clear event transport (no explicit cleanup needed, routes are removed when server stops)
 		this.linearEventTransport = null;
 		this.configUpdater = null;
@@ -4651,6 +4829,51 @@ ${taskSection}`;
 	}
 
 	/**
+	 * When a Linear issue carries a `cyrus:lark-origin` marker in its description
+	 * and Lark / Feishu is configured, wrap the primary Linear activity sink with
+	 * a `LarkIssueProgressSink` so execution progress and the final summary mirror
+	 * into a single live card in the originating Lark / Feishu thread or DM.
+	 */
+	private wrapWithLarkProgressSink(
+		primarySink: IActivitySink,
+		issue:
+			| {
+					identifier?: string;
+					title?: string;
+					url?: string;
+					description?: string | null;
+			  }
+			| undefined,
+		repositoryName?: string,
+	): IActivitySink {
+		if (!this.larkCredentials || !this.larkMessageService || !issue) {
+			return primarySink;
+		}
+		const origin = parseLarkOriginTag(issue.description);
+		if (!origin) {
+			return primarySink;
+		}
+
+		const progressSink = new LarkIssueProgressSink({
+			credentials: this.larkCredentials,
+			origin,
+			issue: {
+				identifier: issue.identifier ?? "Issue",
+				title: issue.title,
+				url: issue.url,
+				repositoryName,
+			},
+			messageService: this.larkMessageService,
+			logger: this.logger,
+		});
+
+		this.logger.info(
+			`Mirroring Linear session progress for ${issue.identifier ?? "issue"} to Lark message ${origin.messageId} (${origin.chatType})`,
+		);
+		return new CompositeActivitySink(primarySink, [progressSink], this.logger);
+	}
+
+	/**
 	 * Refresh a workspace's Linear access token if it has expired.
 	 *
 	 * Only the issue tracker's Linear client refreshes the token, and only when
@@ -4776,8 +4999,13 @@ ${taskSection}`;
 
 		// Register session-to-repo mapping and activity sink (use primary repo)
 		this.sessionRepositories.set(sessionId, primaryRepo.id);
-		const activitySink = this.getActivitySinkForRepo(primaryRepo.id);
-		if (activitySink) {
+		const baseSink = this.getActivitySinkForRepo(primaryRepo.id);
+		if (baseSink) {
+			const activitySink = this.wrapWithLarkProgressSink(
+				baseSink,
+				fullIssue,
+				primaryRepo.name,
+			);
 			agentSessionManager.setActivitySink(sessionId, activitySink);
 		}
 
@@ -8463,8 +8691,14 @@ ${input.userComment}
 						if (repoId) {
 							this.sessionRepositories.set(sessionId, repoId);
 							// Also register the activity sink for this restored session
-							const activitySink = this.getActivitySinkForRepo(repoId);
-							if (activitySink) {
+							const baseSink = this.getActivitySinkForRepo(repoId);
+							if (baseSink) {
+								const repo = this.repositories.get(repoId);
+								const activitySink = this.wrapWithLarkProgressSink(
+									baseSink,
+									(session as any).issue,
+									repo?.name,
+								);
 								this.agentSessionManager.setActivitySink(
 									sessionId,
 									activitySink,

@@ -53,17 +53,21 @@ const RELOAD_MERGED_KEYS = [
 	"githubAllowedTools",
 	"slackMcpConfigs",
 	"zulipMcpConfigs",
+	"larkMcpConfigs",
 	"linearMcpConfigs",
 	"githubMcpConfigs",
 	"strictMcpConfig",
 	"toolApprovalMode",
 	"slackBlockedChannelIds",
 	"slackAllowedChannelIds",
+	"larkBlockedChatIds",
+	"larkAllowedChatIds",
 	"customSystemInstructions",
 	"defaultDisallowedTools",
 	"issueUpdateTrigger",
 	"maxConcurrentSessions",
 	"slackThreadFollowing",
+	"larkThreadFollowing",
 	"prReviewTrigger",
 	"ciFailureTrigger",
 	"mergeConflictTrigger",
@@ -360,6 +364,8 @@ export class ConfigManager extends EventEmitter {
 					parsedConfig.slackMcpConfigs || this.config.slackMcpConfigs,
 				zulipMcpConfigs:
 					parsedConfig.zulipMcpConfigs || this.config.zulipMcpConfigs,
+				larkMcpConfigs:
+					parsedConfig.larkMcpConfigs || this.config.larkMcpConfigs,
 				linearMcpConfigs:
 					parsedConfig.linearMcpConfigs || this.config.linearMcpConfigs,
 				githubMcpConfigs:
@@ -367,6 +373,9 @@ export class ConfigManager extends EventEmitter {
 				slackBlockedChannelIds: parsedConfig.slackBlockedChannelIds,
 				// Removing the field allows every unblocked Slack channel again.
 				slackAllowedChannelIds: parsedConfig.slackAllowedChannelIds,
+				larkBlockedChatIds: parsedConfig.larkBlockedChatIds,
+				// Removing the field allows every unblocked Lark chat again.
+				larkAllowedChatIds: parsedConfig.larkAllowedChatIds,
 				customSystemInstructions: parsedConfig.customSystemInstructions,
 				strictMcpConfig:
 					parsedConfig.strictMcpConfig ?? this.config.strictMcpConfig,
@@ -386,6 +395,12 @@ export class ConfigManager extends EventEmitter {
 				// otherwise keep current or default to true
 				slackThreadFollowing:
 					parsedConfig.slackThreadFollowing ?? this.config.slackThreadFollowing,
+				// Removing the opt-in disables passive Lark group thread following
+				// without triggering spurious `undefined` -> `false` diffs when unset.
+				larkThreadFollowing:
+					typeof parsedConfig.larkThreadFollowing === "boolean"
+						? parsedConfig.larkThreadFollowing
+						: undefined,
 				// PR review trigger: use parsed value if explicitly set,
 				// otherwise keep current or default to true
 				prReviewTrigger:

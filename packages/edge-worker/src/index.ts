@@ -32,6 +32,10 @@ export type { CreateGitWorktreeOptions } from "./GitService.js";
 export { GitService } from "./GitService.js";
 export type { SerializedGlobalRegistryState } from "./GlobalSessionRegistry.js";
 export { GlobalSessionRegistry } from "./GlobalSessionRegistry.js";
+export {
+	LarkChatAdapter,
+	type LarkChatAdapterOptions,
+} from "./LarkChatAdapter.js";
 export type { McpConfigServiceDeps } from "./McpConfigService.js";
 export { McpConfigService } from "./McpConfigService.js";
 export { RepositoryRouter } from "./RepositoryRouter.js";
@@ -49,13 +53,18 @@ export {
 } from "./SharedApplicationServer.js";
 export { SkillsPluginResolver } from "./SkillsPluginResolver.js";
 export { SlackChatAdapter } from "./SlackChatAdapter.js";
-export type {
-	ActivityPostOptions,
-	ActivityPostResult,
-	ActivitySignal,
-	IActivitySink,
+export {
+	type ActivityPostOptions,
+	type ActivityPostResult,
+	type ActivitySignal,
+	CompositeActivitySink,
+	type IActivitySink,
+	type LarkIssueProgressMetadata,
+	LarkIssueProgressSink,
+	type LarkOriginRef,
+	LinearActivitySink,
+	parseLarkOriginTag,
 } from "./sinks/index.js";
-export { LinearActivitySink } from "./sinks/index.js";
 export type { PromptType } from "./ToolPermissionResolver.js";
 export { ToolPermissionResolver } from "./ToolPermissionResolver.js";
 export type { EdgeWorkerEvents } from "./types.js";

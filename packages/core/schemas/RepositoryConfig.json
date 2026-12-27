@@ -440,6 +440,16 @@
 								},
 								"required": ["slackId"],
 								"additionalProperties": false
+							},
+							{
+								"type": "object",
+								"properties": {
+									"larkOpenId": {
+										"type": "string"
+									}
+								},
+								"required": ["larkOpenId"],
+								"additionalProperties": false
 							}
 						]
 					}
@@ -479,6 +489,16 @@
 									}
 								},
 								"required": ["slackId"],
+								"additionalProperties": false
+							},
+							{
+								"type": "object",
+								"properties": {
+									"larkOpenId": {
+										"type": "string"
+									}
+								},
+								"required": ["larkOpenId"],
 								"additionalProperties": false
 							}
 						]

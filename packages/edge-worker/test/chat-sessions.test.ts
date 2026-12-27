@@ -2127,3 +2127,102 @@ describe("ChatSessionHandler thread catch-up", () => {
 		expect(prompts).toEqual([TASK, TASK]);
 	});
 });
+
+describe("ChatSessionHandler optional streaming lifecycle hooks", () => {
+	it("invokes onTurnStart once per turn, forwards intermediate messages, and calls onTurnError on runner failure", async () => {
+		const calls: string[] = [];
+		let capturedOnMessage: ((message: any) => Promise<void>) | undefined;
+		let rejectStart: ((err: Error) => void) | undefined;
+
+		class StreamingTestAdapter extends TestChatAdapter {
+			override async onTurnStart(event: TestEvent): Promise<void> {
+				calls.push(`start:${event.eventId}`);
+			}
+
+			override async onAgentMessage(
+				event: TestEvent,
+				message: any,
+			): Promise<void> {
+				calls.push(`msg:${event.eventId}:${message.type}`);
+			}
+
+			override async onTurnError(
+				event: TestEvent,
+				error: Error,
+			): Promise<void> {
+				calls.push(`error:${event.eventId}:${error.message}`);
+			}
+
+			override async postReply(event: TestEvent): Promise<void> {
+				calls.push(`reply:${event.eventId}`);
+			}
+		}
+
+		const adapter = new StreamingTestAdapter("stream-thread");
+		let runnerIsRunning = false;
+		const handler = new ChatSessionHandler(adapter, {
+			cyrusHome: TEST_CYRUS_CHAT,
+			chatRepositoryProvider: createStaticProvider(["/repo/one"]),
+			runnerConfigBuilder: createMockRunnerConfigBuilder(),
+			createRunner: vi.fn((config: any) => {
+				capturedOnMessage = config.onMessage;
+				return {
+					supportsStreamingInput: true,
+					startStreaming: vi.fn(() => {
+						runnerIsRunning = true;
+						return new Promise((_resolve, reject) => {
+							rejectStart = reject;
+						});
+					}),
+					start: vi.fn(),
+					stop: vi.fn(),
+					isRunning: vi.fn(() => runnerIsRunning),
+					isStreaming: vi.fn(() => runnerIsRunning),
+					addStreamMessage: vi.fn(),
+					getMessages: vi.fn().mockReturnValue([]),
+				} as any;
+			}),
+			onWebhookStart: vi.fn(),
+			onWebhookEnd: vi.fn(),
+			onStateChange: vi.fn().mockResolvedValue(undefined),
+			onClaudeError: vi.fn(),
+		});
+
+		// First message opens the turn
+		await handler.handleEvent({
+			eventId: "e1",
+			threadKey: "stream-thread",
+		});
+		// Second message injected into the same running turn must not re-fire onTurnStart
+		await handler.handleEvent({
+			eventId: "e2",
+			threadKey: "stream-thread",
+		});
+
+		// Intermediate assistant message forwards to onAgentMessage
+		await capturedOnMessage!({
+			type: "assistant",
+			message: { content: [{ type: "text", text: "Working..." }] },
+		});
+
+		// Result completes the turn and posts reply
+		await capturedOnMessage!({
+			type: "result",
+			subtype: "success",
+			result: "done",
+		});
+
+		expect(calls).toEqual(["start:e1", "msg:e1:assistant", "reply:e1"]);
+
+		// Next turn on the same running session triggers onTurnError if runner rejects
+		calls.length = 0;
+		await handler.handleEvent({
+			eventId: "e3",
+			threadKey: "stream-thread",
+		});
+		rejectStart!(new Error("boom"));
+		await new Promise((resolve) => setTimeout(resolve, 10));
+
+		expect(calls).toEqual(["start:e3", "error:e3:boom"]);
+	});
+});

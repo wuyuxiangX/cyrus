@@ -605,7 +605,7 @@ profile and uses the corresponding native Codex mode.
 ### `toolApprovalMode`
 
 Controls how tool calls are approved in Claude and Codex issue sessions (Linear,
-GitHub, GitLab) and chat sessions (Slack, Zulip). Accepted values:
+GitHub, GitLab) and chat sessions (Slack, Zulip, Lark/Feishu). Accepted values:
 
 - `allowlist` (default when omitted): existing behavior. The resolved allowed-tool
   lists pre-approve tools.

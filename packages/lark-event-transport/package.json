@@ -1,0 +1,36 @@
+{
+	"name": "cyrus-lark-event-transport",
+	"version": "0.2.89",
+	"description": "Lark / Feishu event transport for receiving events via WebSocket long connection or HTTP webhook",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/cyrusagents/cyrus.git",
+		"directory": "packages/lark-event-transport"
+	},
+	"type": "module",
+	"main": "dist/index.js",
+	"types": "dist/index.d.ts",
+	"files": [
+		"dist"
+	],
+	"scripts": {
+		"build": "tsgo",
+		"dev": "tsgo --watch",
+		"typecheck": "tsgo --noEmit",
+		"test": "vitest",
+		"test:run": "vitest run"
+	},
+	"dependencies": {
+		"@larksuiteoapi/node-sdk": "^1.78.0",
+		"cyrus-core": "workspace:*",
+		"fastify": "^5.12.7"
+	},
+	"devDependencies": {
+		"@types/node": "^20.0.0",
+		"@typescript/native-preview": "7.0.0-dev.20260707.2",
+		"vitest": "^4.1.12"
+	},
+	"publishConfig": {
+		"access": "public"
+	}
+}

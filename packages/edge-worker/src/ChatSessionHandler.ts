@@ -23,7 +23,7 @@ import type { RunnerConfigBuilder } from "./RunnerConfigBuilder.js";
  * events into the common operations the ChatSessionHandler needs.
  */
 /** Platform identifiers supported by the session manager */
-export type ChatPlatformName = "slack" | "linear" | "github" | "zulip";
+export type ChatPlatformName = "slack" | "linear" | "github" | "zulip" | "lark";
 
 /** Outcome of an adapter's access check for an inbound event. */
 export type ChatAccessDecision =
@@ -68,6 +68,28 @@ export interface ChatPlatformAdapter<TEvent> {
 	 */
 	notifyBlocked?(event: TEvent, reply: string): Promise<void>;
 
+	/**
+	 * Optional gate for already-bound threads (e.g., pausing automatic thread
+	 * following once another participant joins a group thread, until someone
+	 * explicitly @mentions the bot again). Runs before access checks and receipt
+	 * reactions so paused messages leave no trace and incur zero LLM calls.
+	 */
+	shouldFollowThreadEvent?(event: TEvent): boolean;
+
+	/**
+	 * Optional hook invoked after access checks pass and a thread event is
+	 * accepted for handling (e.g., recording/refreshing the active thread owner
+	 * on an explicit @mention).
+	 */
+	onEventAccepted?(event: TEvent): void;
+
+	/**
+	 * Optional lightweight command interceptor (e.g., DM `/new` or `/reset`).
+	 * Runs after access checks and before receipt acknowledgement or runner
+	 * startup. Returning `true` signals the event was fully handled.
+	 */
+	handleCommand?(event: TEvent): Promise<boolean>;
+
 	/** Derive a unique thread key for session tracking (e.g., "C123:1704110400.000100") */
 	getThreadKey(event: TEvent): string;
 
@@ -93,6 +115,26 @@ export interface ChatPlatformAdapter<TEvent> {
 
 	/** Post the agent's final response back to the platform */
 	postReply(event: TEvent, runner: IAgentRunner): Promise<void>;
+
+	/**
+	 * Optional hook invoked when a new agent turn begins for a thread.
+	 * Platforms that support live-updating reply cards (e.g. Lark / Feishu
+	 * CardKit streaming cards) can open a placeholder card here. Fire-and-forget.
+	 */
+	onTurnStart?(event: TEvent): Promise<void>;
+
+	/**
+	 * Optional hook invoked for intermediate SDK messages during a turn (before
+	 * the final `result`). Platforms with live-updating reply cards can stream
+	 * progress and assistant output incrementally; others omit it.
+	 */
+	onAgentMessage?(event: TEvent, message: SDKMessage): Promise<void>;
+
+	/**
+	 * Optional hook invoked when a runner fails before emitting a final `result`,
+	 * allowing platforms with live-updating cards to close them cleanly.
+	 */
+	onTurnError?(event: TEvent, error: Error): Promise<void>;
 
 	/** Acknowledge receipt of the event (e.g., emoji reaction). Fire-and-forget */
 	acknowledgeReceipt(event: TEvent): Promise<void>;
@@ -244,6 +286,19 @@ export class ChatSessionHandler<TEvent> {
 				return;
 			}
 
+			// Bound-thread participation gate (e.g., pause thread following once a
+			// second human joins the thread). Runs before access checks and receipt
+			// reactions so paused chatter leaves zero trace and costs zero tokens.
+			if (
+				existingSessionId &&
+				this.adapter.shouldFollowThreadEvent?.(event) === false
+			) {
+				this.logger.info(
+					`Pausing/ignoring ${this.adapter.platformName} thread event ${this.adapter.getEventId(event)} for thread ${threadKey}`,
+				);
+				return;
+			}
+
 			// Access control also runs before the acknowledgement: a user who may
 			// not prompt the agent gets silence or the configured notice, never a
 			// receipt reaction.
@@ -256,6 +311,17 @@ export class ChatSessionHandler<TEvent> {
 					await this.notifyBlocked(event, access.reply);
 				}
 				return;
+			}
+
+			this.adapter.onEventAccepted?.(event);
+
+			// Allow adapters to intercept lightweight slash commands (e.g. DM /new)
+			// without spawning or resuming an agent runner.
+			if (this.adapter.handleCommand) {
+				const handled = await this.adapter.handleCommand(event);
+				if (handled) {
+					return;
+				}
 			}
 
 			// Fire-and-forget acknowledgement (e.g., emoji reaction)
@@ -430,14 +496,15 @@ export class ChatSessionHandler<TEvent> {
 					);
 				})
 				.catch((error: unknown) => {
+					const err = error instanceof Error ? error : new Error(String(error));
 					this.logger.error(
 						`${this.adapter.platformName} session error for event ${eventId}`,
-						error instanceof Error ? error : new Error(String(error)),
+						err,
 					);
 					// Runner died before emitting a final `result`. Drop any
 					// still-queued reply events for this session so a later
 					// resumeSession() doesn't pair them with a future turn.
-					this.clearPendingReplies(sessionId);
+					this.clearPendingReplies(sessionId, err);
 				})
 				.finally(() => {
 					this.deps.onStateChange().catch((error: unknown) => {
@@ -636,11 +703,12 @@ export class ChatSessionHandler<TEvent> {
 				);
 			})
 			.catch((error: unknown) => {
+				const err = error instanceof Error ? error : new Error(String(error));
 				this.logger.error(
 					`${this.adapter.platformName} resume session error for ${sessionId}`,
-					error instanceof Error ? error : new Error(String(error)),
+					err,
 				);
-				this.clearPendingReplies(sessionId);
+				this.clearPendingReplies(sessionId, err);
 			});
 	}
 
@@ -675,6 +743,24 @@ export class ChatSessionHandler<TEvent> {
 		message: SDKMessage,
 	): Promise<void> {
 		await this.sessionManager.handleClaudeMessage(sessionId, message);
+
+		if (message.type !== "result") {
+			if (this.adapter.onAgentMessage) {
+				const activeEvent =
+					this.pendingReplyEvents.get(sessionId)?.[0] ??
+					this.lastReplyEvent.get(sessionId);
+				if (activeEvent) {
+					try {
+						await this.adapter.onAgentMessage(activeEvent, message);
+					} catch (error) {
+						this.logger.warn(
+							`Failed to handle intermediate ${this.adapter.platformName} message for session ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,
+						);
+					}
+				}
+			}
+			return;
+		}
 
 		if (message.type === "result") {
 			// A `result` ends the turn, and the turn has seen every prompt
@@ -762,9 +848,17 @@ export class ChatSessionHandler<TEvent> {
 
 	private enqueueReply(sessionId: string, event: TEvent): void {
 		const queue = this.pendingReplyEvents.get(sessionId) ?? [];
+		const isNewTurn = queue.length === 0;
 		queue.push(event);
 		this.pendingReplyEvents.set(sessionId, queue);
 		this.lastReplyEvent.set(sessionId, event);
+		if (isNewTurn && this.adapter.onTurnStart) {
+			this.adapter.onTurnStart(event).catch((error: unknown) => {
+				this.logger.warn(
+					`Failed to start ${this.adapter.platformName} turn indicator: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			});
+		}
 	}
 
 	private drainReplies(sessionId: string): TEvent[] {
@@ -780,7 +874,7 @@ export class ChatSessionHandler<TEvent> {
 	 * resumeSession() on the same sessionId would pair the stale events with
 	 * the first `result` of the new runner.
 	 */
-	private clearPendingReplies(sessionId: string): void {
+	private clearPendingReplies(sessionId: string, error?: Error): void {
 		this.lastReplyEvent.delete(sessionId);
 		const queue = this.pendingReplyEvents.get(sessionId);
 		if (!queue || queue.length === 0) return;
@@ -788,6 +882,16 @@ export class ChatSessionHandler<TEvent> {
 			`Discarding ${queue.length} pending ${this.adapter.platformName} reply event(s) for session ${sessionId} after runner error`,
 		);
 		this.pendingReplyEvents.delete(sessionId);
+		const activeEvent = queue[0];
+		if (activeEvent && this.adapter.onTurnError) {
+			this.adapter
+				.onTurnError(activeEvent, error ?? new Error("Runner failed"))
+				.catch((err: unknown) => {
+					this.logger.warn(
+						`Failed to clean up ${this.adapter.platformName} turn state: ${err instanceof Error ? err.message : String(err)}`,
+					);
+				});
+		}
 	}
 
 	/**

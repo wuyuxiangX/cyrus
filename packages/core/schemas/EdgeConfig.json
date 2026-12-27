@@ -445,6 +445,16 @@
 											},
 											"required": ["slackId"],
 											"additionalProperties": false
+										},
+										{
+											"type": "object",
+											"properties": {
+												"larkOpenId": {
+													"type": "string"
+												}
+											},
+											"required": ["larkOpenId"],
+											"additionalProperties": false
 										}
 									]
 								}
@@ -484,6 +494,16 @@
 												}
 											},
 											"required": ["slackId"],
+											"additionalProperties": false
+										},
+										{
+											"type": "object",
+											"properties": {
+												"larkOpenId": {
+													"type": "string"
+												}
+											},
+											"required": ["larkOpenId"],
 											"additionalProperties": false
 										}
 									]
@@ -668,6 +688,12 @@
 				"type": "string"
 			}
 		},
+		"larkMcpConfigs": {
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
+		},
 		"linearMcpConfigs": {
 			"type": "array",
 			"items": {
@@ -703,6 +729,22 @@
 				"pattern": "^[CGD][A-Z0-9]+$"
 			}
 		},
+		"larkBlockedChatIds": {
+			"maxItems": 200,
+			"type": "array",
+			"items": {
+				"type": "string",
+				"minLength": 1
+			}
+		},
+		"larkAllowedChatIds": {
+			"maxItems": 200,
+			"type": "array",
+			"items": {
+				"type": "string",
+				"minLength": 1
+			}
+		},
 		"customSystemInstructions": {
 			"type": "string",
 			"maxLength": 8000
@@ -716,6 +758,9 @@
 			"maximum": 9007199254740991
 		},
 		"slackThreadFollowing": {
+			"type": "boolean"
+		},
+		"larkThreadFollowing": {
 			"type": "boolean"
 		},
 		"prReviewTrigger": {
@@ -799,6 +844,16 @@
 								},
 								"required": ["slackId"],
 								"additionalProperties": false
+							},
+							{
+								"type": "object",
+								"properties": {
+									"larkOpenId": {
+										"type": "string"
+									}
+								},
+								"required": ["larkOpenId"],
+								"additionalProperties": false
 							}
 						]
 					}
@@ -838,6 +893,16 @@
 									}
 								},
 								"required": ["slackId"],
+								"additionalProperties": false
+							},
+							{
+								"type": "object",
+								"properties": {
+									"larkOpenId": {
+										"type": "string"
+									}
+								},
+								"required": ["larkOpenId"],
 								"additionalProperties": false
 							}
 						]

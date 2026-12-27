@@ -43,6 +43,7 @@ export const UserIdentifierSchema = z.union([
 	z.object({ id: z.string() }), // Explicit Linear user ID
 	z.object({ email: z.string() }), // Email address
 	z.object({ slackId: z.string() }), // Slack user ID
+	z.object({ larkOpenId: z.string() }), // Lark / Feishu user open_id
 ]);
 
 /**
@@ -548,6 +549,13 @@ export const EdgeConfigSchema = z.object({
 	zulipMcpConfigs: z.array(z.string()).optional(),
 
 	/**
+	 * Filesystem paths to custom-integration MCP config JSON files for Lark /
+	 * Feishu chat sessions. Same repo-agnostic semantics as `slackMcpConfigs`
+	 * and `zulipMcpConfigs`; tool policy is shared via `slackAllowedTools`.
+	 */
+	larkMcpConfigs: z.array(z.string()).optional(),
+
+	/**
 	 * Filesystem paths to custom-integration MCP config JSON files for
 	 * Linear-triggered agent sessions. NOT a blanket override — this list
 	 * is only consulted when the routed repo does NOT have its own
@@ -603,6 +611,16 @@ export const EdgeConfigSchema = z.object({
 		.array(z.string().regex(/^[CGD][A-Z0-9]+$/))
 		.max(200)
 		.optional(),
+	/**
+	 * Lark / Feishu chat IDs (`oc_...`) where Cyrus must never respond.
+	 * Checked before `larkAllowedChatIds`; denied events are dropped silently.
+	 */
+	larkBlockedChatIds: z.array(z.string().min(1)).max(200).optional(),
+	/**
+	 * Lark / Feishu chat IDs (`oc_...`) where Cyrus may respond. Omitted allows
+	 * every chat not in `larkBlockedChatIds`; an empty list allows none.
+	 */
+	larkAllowedChatIds: z.array(z.string().min(1)).max(200).optional(),
 	customSystemInstructions: z.string().trim().max(8000).optional(),
 
 	/**
@@ -633,6 +651,14 @@ export const EdgeConfigSchema = z.object({
 	 * `CYRUS_SLACK_THREAD_FOLLOWING_DISABLED` environment variable.
 	 */
 	slackThreadFollowing: z.boolean().optional(),
+
+	/**
+	 * Whether Cyrus follows non-@mention replies in a Lark / Feishu group
+	 * thread it has already been @mentioned in. Defaults to false (explicit
+	 * @mention required in group chats, with automatic catch-up of up to 50
+	 * missed thread messages on each mention).
+	 */
+	larkThreadFollowing: z.boolean().optional(),
 
 	/**
 	 * Whether to trigger agent sessions when a pull request review requests changes.
